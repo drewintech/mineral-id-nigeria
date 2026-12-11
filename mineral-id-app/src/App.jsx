@@ -244,7 +244,7 @@ const css = `
   .toggle{width:40px;height:22px;border-radius:11px;border:none;cursor:pointer;position:relative;transition:background .2s;flex-shrink:0}
   .toggle.on{background:var(--green)}
   .toggle.off{background:rgba(123,94,42,0.2)}
-  .toggle::after{content:\'\';width:16px;height:16px;border-radius:50%;background:#fff;position:absolute;top:3px;transition:left .2s}
+  .toggle::after{content:'';width:16px;height:16px;border-radius:50%;background:#fff;position:absolute;top:3px;transition:left .2s}
   .toggle.on::after{left:21px}
   .toggle.off::after{left:3px}
   .settings-input{padding:8px 12px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;color:var(--stone);background:rgba(255,255,255,0.8);outline:none;width:200px}
@@ -283,6 +283,46 @@ const getStateColor = (stateName) => {
 };
 
 const stateHasMinerals = (name) => mineralDB.state_distributions.some(s => s.state_name === name);
+
+const NigeriaMap = ({ selectedState, setSelectedState, tooltip, setTooltip }) => (
+  <div style={{position:"relative"}}>
+    <svg viewBox="0 0 744 600" className="nigeria-svg-map">
+      <rect width="744" height="600" fill="#e8dfc8" rx="8"/>
+      {NIGERIA_PATHS.map(state => {
+        const hasMinerals = stateHasMinerals(state.name);
+        const isSelected = selectedState === state.name;
+        const fill = isSelected ? "#B8860B" : getStateColor(state.name);
+        return (
+          <path
+            key={state.id}
+            d={state.d}
+            fill={fill}
+            className={`state-shape${hasMinerals ? " clickable" : ""}${isSelected ? " selected-state" : ""}`}
+            onClick={() => hasMinerals && setSelectedState(state.name)}
+            onMouseEnter={(e) => {
+              const rect = e.currentTarget.closest("svg").getBoundingClientRect();
+              const s = mineralDB.state_distributions.find(s => s.state_name === state.name);
+              setTooltip({
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top - 36,
+                name: state.name,
+                count: s ? s.mineral_list.length : 0,
+                has: hasMinerals,
+              });
+            }}
+            onMouseLeave={() => setTooltip(null)}
+          />
+        );
+      })}
+    </svg>
+    {tooltip && (
+      <div className="map-tooltip" style={{left:tooltip.x+12,top:tooltip.y}}>
+        <strong>{tooltip.name}</strong>
+        {tooltip.has ? ` · ${tooltip.count} mineral${tooltip.count!==1?"s":""}` : " · No data"}
+      </div>
+    )}
+  </div>
+);
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
@@ -327,13 +367,22 @@ export default function App() {
     if (!uploadedImage) return;
     setIsAnalyzing(true);
     setAnalysisResult(null);
-    const res = await fetch(uploadedImage);
-    const blob = await res.blob();
-    const formData = new FormData();
-    formData.append("file", blob, "mineral.jpg");
+    setSelectedResult(null);
+    const apiBase = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
     try {
-      const response = await fetch("http://localhost:8000/identify", { method: "POST", body: formData });
-      const data = await response.json();
+      const res = await fetch(uploadedImage);
+      if (!res.ok) throw new Error("Unable to read the selected image.");
+      const blob = await res.blob();
+      const formData = new FormData();
+      formData.append("file", blob, "mineral.jpg");
+      const response = await fetch(`${apiBase}/identify`, { method: "POST", body: formData });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || `Identification failed (${response.status}).`);
+      }
+      if (!Array.isArray(data.results) || data.results.length === 0) {
+        throw new Error("The model returned no identification results.");
+      }
       const results = data.results.map((r) => ({
         ...r,
         name: normalize(r.name),
@@ -343,7 +392,7 @@ export default function App() {
       setSelectedResult(results[0]);
       showToast(`Analysis complete — ${results[0].name} identified`, "◆");
     } catch (err) {
-      showToast("Error connecting to model server", "✕");
+      showToast(err.message || "Error connecting to model server", "✕");
     } finally {
       setIsAnalyzing(false);
     }
@@ -362,53 +411,6 @@ export default function App() {
   mineralDB.state_distributions.forEach(s => s.mineral_list.forEach(m => { mineralCounts[m] = (mineralCounts[m] || 0) + 1; }));
   const topMinerals = Object.entries(mineralCounts).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const maxCount = topMinerals[0]?.[1] || 1;
-
-  const NigeriaMap = () => (
-    <div style={{position:"relative"}}>
-      <svg viewBox="0 0 744 600" className="nigeria-svg-map">
-        <rect width="744" height="600" fill="#e8dfc8" rx="8"/>
-        {NIGERIA_PATHS.map(state => {
-          const hasMinerals = stateHasMinerals(state.name);
-          const isSelected = selectedState === state.name;
-          const fill = isSelected ? "#B8860B" : getStateColor(state.name);
-          return (
-            <path
-              key={state.id}
-              d={state.d}
-              fill={fill}
-              className={`state-shape${hasMinerals ? " clickable" : ""}${isSelected ? " selected-state" : ""}`}
-              onClick={() => hasMinerals && setSelectedState(state.name)}
-              onMouseEnter={(e) => {
-                const rect = e.currentTarget.closest("svg").getBoundingClientRect();
-                const s = mineralDB.state_distributions.find(s => s.state_name === state.name);
-                setTooltip({
-                  x: e.clientX - rect.left,
-                  y: e.clientY - rect.top - 36,
-                  name: state.name,
-                  count: s ? s.mineral_list.length : 0,
-                  has: hasMinerals,
-                });
-              }}
-              onMouseLeave={() => setTooltip(null)}
-            />
-          );
-        })}
-        {/* State labels for larger states */}
-        {NIGERIA_PATHS.map(state => {
-          const labelStates = ["Borno","Niger","Kaduna","Plateau","Nasarawa","Benue","Kogi","Oyo","Kwara","Taraba","Adamawa","Kebbi","Sokoto","Zamfara","Kano","Bauchi","Katsina","Jigawa","Yobe","Gombe","Anambra","Enugu","Cross River","Ondo","Ogun","Edo","Delta","Rivers","FCT"];
-          if (!labelStates.includes(state.name)) return null;
-          // approximate centroids by state id - we compute from path bbox
-          return null; // skip computed labels - too complex; tooltip handles it
-        })}
-      </svg>
-      {tooltip && (
-        <div className="map-tooltip" style={{left:tooltip.x+12,top:tooltip.y}}>
-          <strong>{tooltip.name}</strong>
-          {tooltip.has ? ` · ${tooltip.count} mineral${tooltip.count!==1?"s":""}` : " · No data"}
-        </div>
-      )}
-    </div>
-  );
 
   return (
     <>
@@ -690,7 +692,12 @@ export default function App() {
                       <span className="badge badge-gold">{mineralDB.state_distributions.length} states with data</span>
                     </div>
                     <div style={{padding:"12px 16px 0"}}>
-                      <NigeriaMap />
+                      <NigeriaMap
+                        selectedState={selectedState}
+                        setSelectedState={setSelectedState}
+                        tooltip={tooltip}
+                        setTooltip={setTooltip}
+                      />
                     </div>
                     <div className="map-legend">
                       {[["#c8bfa0","No mineral data"],["#b09050","1–2 minerals"],["#8a6a28","3–5 minerals"],["#5c4010","6+ minerals"],["#B8860B","Selected state"]].map(([c,l])=>(
